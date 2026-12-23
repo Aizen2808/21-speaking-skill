@@ -1,5 +1,4 @@
-```html
-<!DOCTYPE html>
+!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -623,6 +622,15 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .playback-topic {
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--text);
+      margin: 0;
     }
 
     .playback-card video,
@@ -640,6 +648,69 @@
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
+    }
+
+    /* Saved Recordings Backup Drawer */
+    .saved-drawer {
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+    }
+
+    .saved-drawer summary {
+      cursor: pointer;
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: var(--primary);
+    }
+
+    .saved-note {
+      margin-top: 6px;
+      margin-bottom: 8px;
+    }
+
+    .saved-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 280px;
+      overflow-y: auto;
+    }
+
+    .saved-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 10px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-alt);
+    }
+
+    .saved-item-info {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .saved-item-title {
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .saved-item-meta {
+      font-size: 0.74rem;
+      color: var(--muted);
+    }
+
+    .saved-item-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
     }
 
     .settings-drawer {
@@ -914,9 +985,10 @@
 
           <div id="playbackCard" class="playback-card" hidden>
             <div class="playback-header">
-              <strong>Recorded Take</strong>
+              <strong>Recorded Take (Auto-saved)</strong>
               <span id="recordedDurationLabel" class="hint-text"></span>
             </div>
+            <p id="playbackTopicLabel" class="playback-topic"></p>
             <video id="playbackVideo" controls playsinline hidden></video>
             <audio id="playbackAudio" controls hidden></audio>
             <div class="playback-actions">
@@ -925,6 +997,14 @@
               <button id="deleteRecordingBtn" class="btn btn-danger-outline btn-sm" type="button">Delete</button>
             </div>
           </div>
+
+          <details id="savedRecordingsDrawer" class="saved-drawer">
+            <summary>Saved Recordings (<span id="savedCountBadge">0</span>)</summary>
+            <p class="hint-text saved-note">
+              Backed up locally in your browser so recordings stay after reloads. Use Download to save a permanent file copy.
+            </p>
+            <div id="savedRecordingsList" class="saved-list"></div>
+          </details>
         </div>
 
         <details class="settings-drawer">
@@ -1479,6 +1559,10 @@
       apiKey: "21sp_gemini_api_key_v1"
     };
 
+    const DB_NAME = "21sp_recordings_db";
+    const DB_VERSION = 1;
+    const DB_STORE = "recordings";
+
     const state = {
       customTopics: loadJson(STORAGE_KEYS.customTopics, {}),
       usedTopics: loadJson(STORAGE_KEYS.usedTopics, {}),
@@ -1501,7 +1585,7 @@
       mediaRecorder: null,
       recordedChunks: [],
       recordedBlobUrl: null,
-      recordedMimeType: "",
+      activePlaybackRecord: null,
       recordingStartMs: 0,
       discardNextStop: false,
       micAnalyserRaf: null,
@@ -1552,12 +1636,17 @@
       micBarFill: document.getElementById("micBarFill"),
 
       playbackCard: document.getElementById("playbackCard"),
+      playbackTopicLabel: document.getElementById("playbackTopicLabel"),
       recordedDurationLabel: document.getElementById("recordedDurationLabel"),
       playbackVideo: document.getElementById("playbackVideo"),
       playbackAudio: document.getElementById("playbackAudio"),
       downloadRecordingBtn: document.getElementById("downloadRecordingBtn"),
       rerecordBtn: document.getElementById("rerecordBtn"),
       deleteRecordingBtn: document.getElementById("deleteRecordingBtn"),
+
+      savedRecordingsDrawer: document.getElementById("savedRecordingsDrawer"),
+      savedCountBadge: document.getElementById("savedCountBadge"),
+      savedRecordingsList: document.getElementById("savedRecordingsList"),
 
       openAddTopicsBtn: document.getElementById("openAddTopicsBtn"),
       addTopicsModal: document.getElementById("addTopicsModal"),
@@ -1571,6 +1660,202 @@
       confirmGenerateBtn: document.getElementById("confirmGenerateBtn")
     };
 
+    // ---------------- IndexedDB Recordings Backup ----------------
+    function openRecordingsDB() {
+      return new Promise((resolve, reject) => {
+        if (!("indexedDB" in window)) {
+          reject(new Error("IndexedDB not supported"));
+          return;
+        }
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(DB_STORE)) {
+            db.createObjectStore(DB_STORE, { keyPath: "id" });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function saveRecordingToDB(record) {
+      try {
+        if (navigator.storage && navigator.storage.persist) {
+          navigator.storage.persist().catch(() => {});
+        }
+        const db = await openRecordingsDB();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(DB_STORE, "readwrite");
+          tx.objectStore(DB_STORE).put(record);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+      } catch {
+        // Ignore if browser blocks IndexedDB (e.g. strict private mode)
+      }
+    }
+
+    async function getAllRecordingsFromDB() {
+      try {
+        const db = await openRecordingsDB();
+        const items = await new Promise((resolve, reject) => {
+          const tx = db.transaction(DB_STORE, "readonly");
+          const req = tx.objectStore(DB_STORE).getAll();
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror = () => reject(req.error);
+        });
+        db.close();
+        return items.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      } catch {
+        return [];
+      }
+    }
+
+    async function deleteRecordingFromDB(id) {
+      try {
+        const db = await openRecordingsDB();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(DB_STORE, "readwrite");
+          tx.objectStore(DB_STORE).delete(id);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+      } catch {
+        // Ignore
+      }
+    }
+
+    function buildDownloadFilename(topicText, mimeType, createdAtMs) {
+      const rawTopic = topicText || "impromptu-speaking";
+      const slug =
+        rawTopic
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "")
+          .slice(0, 55) || "impromptu-speaking";
+
+      const dateStr = new Date(createdAtMs || Date.now()).toLocaleDateString("en-CA");
+      let ext = "webm";
+      if ((mimeType || "").includes("mp4")) ext = "mp4";
+      else if ((mimeType || "").includes("ogg")) ext = "ogg";
+      return `${slug}_${dateStr}.${ext}`;
+    }
+
+    function triggerBlobDownload(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function showPlaybackRecord(record) {
+      clearPlayback();
+      const safeBlob = new Blob([record.blob], { type: record.mimeType || "video/webm" });
+      const url = URL.createObjectURL(safeBlob);
+      state.recordedBlobUrl = url;
+      state.activePlaybackRecord = record;
+
+      el.recordedDurationLabel.textContent = `Duration: ${formatTime(record.durationSec || 1)}`;
+      el.playbackTopicLabel.textContent = record.topic || "Impromptu Speaking";
+
+      if ((record.mimeType || "").startsWith("video/")) {
+        el.playbackVideo.src = url;
+        el.playbackVideo.hidden = false;
+        el.playbackAudio.hidden = true;
+      } else {
+        el.playbackAudio.src = url;
+        el.playbackAudio.hidden = false;
+        el.playbackVideo.hidden = true;
+      }
+      el.playbackCard.hidden = false;
+    }
+
+    async function renderSavedRecordingsList({ autoOpenIfAny = false } = {}) {
+      const records = await getAllRecordingsFromDB();
+      el.savedCountBadge.textContent = String(records.length);
+      el.savedRecordingsList.innerHTML = "";
+
+      if (autoOpenIfAny && records.length > 0) {
+        el.savedRecordingsDrawer.open = true;
+      }
+
+      if (records.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "hint-text";
+        empty.textContent = "No saved recordings yet.";
+        el.savedRecordingsList.appendChild(empty);
+        return;
+      }
+
+      records.forEach((rec) => {
+        const row = document.createElement("div");
+        row.className = "saved-item";
+
+        const info = document.createElement("div");
+        info.className = "saved-item-info";
+
+        const title = document.createElement("div");
+        title.className = "saved-item-title";
+        title.textContent = rec.topic || "Impromptu Speaking";
+
+        const when = new Date(rec.createdAt || Date.now()).toLocaleString([], {
+          dateStyle: "medium",
+          timeStyle: "short"
+        });
+        const kind = (rec.mimeType || "").startsWith("video/") ? "Video" : "Audio";
+        const meta = document.createElement("div");
+        meta.className = "saved-item-meta";
+        meta.textContent = `${kind} • ${formatTime(rec.durationSec || 1)} • ${when}`;
+
+        info.append(title, meta);
+
+        const actions = document.createElement("div");
+        actions.className = "saved-item-actions";
+
+        const playBtn = document.createElement("button");
+        playBtn.type = "button";
+        playBtn.className = "btn btn-secondary btn-xs";
+        playBtn.textContent = "Play";
+        playBtn.addEventListener("click", () => {
+          showPlaybackRecord(rec);
+          el.playbackCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.className = "btn btn-outline btn-xs";
+        dlBtn.textContent = "Download";
+        dlBtn.addEventListener("click", () => {
+          const safeBlob = new Blob([rec.blob], { type: rec.mimeType || "video/webm" });
+          triggerBlobDownload(safeBlob, buildDownloadFilename(rec.topic, rec.mimeType, rec.createdAt));
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-danger-outline btn-xs";
+        delBtn.textContent = "Delete";
+        delBtn.addEventListener("click", async () => {
+          await deleteRecordingFromDB(rec.id);
+          if (state.activePlaybackRecord && state.activePlaybackRecord.id === rec.id) {
+            clearPlayback();
+          }
+          await renderSavedRecordingsList();
+        });
+
+        actions.append(playBtn, dlBtn, delBtn);
+        row.append(info, actions);
+        el.savedRecordingsList.appendChild(row);
+      });
+    }
+
+    // ---------------- Helpers ----------------
     function loadJson(key, fallback) {
       try {
         const raw = localStorage.getItem(key);
@@ -1641,6 +1926,7 @@
       return "";
     }
 
+    // ---------------- Spin Wheel ----------------
     function buildWheelSlices(categories) {
       const totalWeight = categories.reduce((sum, c) => sum + c.weight, 0);
       let cursor = 0;
@@ -1806,6 +2092,7 @@
       });
     }
 
+    // ---------------- Audio Beeps ----------------
     function ensureBeepAudioCtx() {
       if (!state.beepAudioCtx) {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -1846,6 +2133,7 @@
       playTone(580, 420, 0);
     }
 
+    // ---------------- Recording ----------------
     function getSupportedMimeType(mode) {
       if (typeof MediaRecorder === "undefined") return "";
       const candidates =
@@ -1942,6 +2230,7 @@
         URL.revokeObjectURL(state.recordedBlobUrl);
         state.recordedBlobUrl = null;
       }
+      state.activePlaybackRecord = null;
       el.playbackVideo.removeAttribute("src");
       el.playbackVideo.hidden = true;
       el.playbackAudio.removeAttribute("src");
@@ -1954,7 +2243,6 @@
       clearPlayback();
 
       const mimeType = getSupportedMimeType(state.recMode);
-      state.recordedMimeType = mimeType;
       state.recordedChunks = [];
       state.discardNextStop = false;
 
@@ -1967,7 +2255,7 @@
           if (e.data && e.data.size > 0) state.recordedChunks.push(e.data);
         };
 
-        recorder.onstop = () => {
+        recorder.onstop = async () => {
           el.recIndicator.hidden = true;
           if (state.discardNextStop) {
             state.recordedChunks = [];
@@ -1976,24 +2264,23 @@
           if (state.recordedChunks.length === 0) return;
 
           const finalType = recorder.mimeType || mimeType || (state.recMode === "video" ? "video/webm" : "audio/webm");
-          state.recordedMimeType = finalType;
           const blob = new Blob(state.recordedChunks, { type: finalType });
-          const url = URL.createObjectURL(blob);
-          state.recordedBlobUrl = url;
-
           const elapsedSec = Math.max(1, Math.round((Date.now() - state.recordingStartMs) / 1000));
-          el.recordedDurationLabel.textContent = `Duration: ${formatTime(elapsedSec)}`;
+          const catObj = CATEGORIES.find((c) => c.id === state.currentCategoryId);
 
-          if (finalType.startsWith("video/")) {
-            el.playbackVideo.src = url;
-            el.playbackVideo.hidden = false;
-            el.playbackAudio.hidden = true;
-          } else {
-            el.playbackAudio.src = url;
-            el.playbackAudio.hidden = false;
-            el.playbackVideo.hidden = true;
-          }
-          el.playbackCard.hidden = false;
+          const record = {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            topic: state.currentTopic || "Impromptu Speaking",
+            category: catObj ? catObj.name : "",
+            createdAt: Date.now(),
+            durationSec: elapsedSec,
+            mimeType: finalType,
+            blob
+          };
+
+          await saveRecordingToDB(record);
+          showPlaybackRecord(record);
+          await renderSavedRecordingsList();
         };
 
         state.mediaRecorder = recorder;
@@ -2019,22 +2306,7 @@
       state.mediaRecorder = null;
     }
 
-    function buildDownloadFilename() {
-      const rawTopic = state.currentTopic || "impromptu-speaking";
-      const slug =
-        rawTopic
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-|-$/g, "")
-          .slice(0, 55) || "impromptu-speaking";
-
-      const dateStr = new Date().toLocaleDateString("en-CA");
-      let ext = "webm";
-      if (state.recordedMimeType.includes("mp4")) ext = "mp4";
-      else if (state.recordedMimeType.includes("ogg")) ext = "ogg";
-      return `${slug}_${dateStr}.${ext}`;
-    }
-
+    // ---------------- Timer ----------------
     function updateTimerUI() {
       el.countdownDisplay.textContent = formatTime(state.remainingSec);
 
@@ -2192,6 +2464,7 @@
       state.prepDurationSec = Math.max(0, Math.min(300, seconds));
     }
 
+    // ---------------- Gemini API: Add 50 Topics ----------------
     function populateCategorySelect() {
       el.generateCategorySelect.innerHTML = "";
       CATEGORIES.forEach((cat) => {
@@ -2282,6 +2555,7 @@
       return uniqueNew.length;
     }
 
+    // ---------------- Events ----------------
     function bindEvents() {
       el.spinStartBtn.addEventListener("click", spinWheel);
       el.spinAgainBtn.addEventListener("click", spinWheel);
@@ -2366,23 +2640,30 @@
       });
 
       el.downloadRecordingBtn.addEventListener("click", () => {
-        if (!state.recordedBlobUrl) return;
-        const a = document.createElement("a");
-        a.href = state.recordedBlobUrl;
-        a.download = buildDownloadFilename();
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+        const rec = state.activePlaybackRecord;
+        if (!rec || !state.recordedBlobUrl) return;
+        const safeBlob = new Blob([rec.blob], { type: rec.mimeType || "video/webm" });
+        triggerBlobDownload(safeBlob, buildDownloadFilename(rec.topic, rec.mimeType, rec.createdAt));
       });
 
-      el.rerecordBtn.addEventListener("click", () => {
+      el.rerecordBtn.addEventListener("click", async () => {
+        const active = state.activePlaybackRecord;
+        if (active) {
+          await deleteRecordingFromDB(active.id);
+          await renderSavedRecordingsList();
+        }
         clearPlayback();
         resetTimer();
         startOrResumeTimer();
       });
 
-      el.deleteRecordingBtn.addEventListener("click", () => {
+      el.deleteRecordingBtn.addEventListener("click", async () => {
+        const active = state.activePlaybackRecord;
+        if (active) {
+          await deleteRecordingFromDB(active.id);
+        }
         clearPlayback();
+        await renderSavedRecordingsList();
       });
 
       el.openAddTopicsBtn.addEventListener("click", () => {
@@ -2440,6 +2721,7 @@
       renderWheel();
       updateTimerUI();
       bindEvents();
+      await renderSavedRecordingsList({ autoOpenIfAny: true });
       await setupMediaPreview(state.recMode);
     }
 
@@ -2447,4 +2729,3 @@
   </script>
 </body>
 </html>
-```
