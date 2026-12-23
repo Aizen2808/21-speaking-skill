@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
-<headf
+<head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>21 Speaking Practice</title>
@@ -81,12 +81,6 @@
       font-size: 1.1rem;
       font-weight: 700;
       letter-spacing: -0.01em;
-    }
-
-    .subtitle {
-      margin: 0;
-      font-size: 0.78rem;
-      color: var(--muted);
     }
 
     .main-grid {
@@ -650,7 +644,6 @@
       gap: 8px;
     }
 
-    /* Saved Recordings Backup Drawer */
     .saved-drawer {
       border-top: 1px solid var(--border);
       padding-top: 10px;
@@ -874,7 +867,6 @@
         <span class="brand-badge" aria-hidden="true">21</span>
         <div>
           <h1>21 Speaking Practice</h1>
-          <div class="brand">   <span class="brand-badge" aria-hidden="true">21</span>   <div>     <h1>21 Speaking Practice</h1>   </div> </div>
         </div>
       </div>
       <button id="openAddTopicsBtn" class="btn btn-outline btn-sm" type="button">
@@ -1660,7 +1652,6 @@
       confirmGenerateBtn: document.getElementById("confirmGenerateBtn")
     };
 
-    // ---------------- IndexedDB Recordings Backup ----------------
     function openRecordingsDB() {
       return new Promise((resolve, reject) => {
         if (!("indexedDB" in window)) {
@@ -1693,7 +1684,7 @@
         });
         db.close();
       } catch {
-        // Ignore if browser blocks IndexedDB (e.g. strict private mode)
+        // Ignore if IndexedDB blocked
       }
     }
 
@@ -1855,7 +1846,6 @@
       });
     }
 
-    // ---------------- Helpers ----------------
     function loadJson(key, fallback) {
       try {
         const raw = localStorage.getItem(key);
@@ -1926,7 +1916,6 @@
       return "";
     }
 
-    // ---------------- Spin Wheel ----------------
     function buildWheelSlices(categories) {
       const totalWeight = categories.reduce((sum, c) => sum + c.weight, 0);
       let cursor = 0;
@@ -2092,7 +2081,6 @@
       });
     }
 
-    // ---------------- Audio Beeps ----------------
     function ensureBeepAudioCtx() {
       if (!state.beepAudioCtx) {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -2133,7 +2121,6 @@
       playTone(580, 420, 0);
     }
 
-    // ---------------- Recording ----------------
     function getSupportedMimeType(mode) {
       if (typeof MediaRecorder === "undefined") return "";
       const candidates =
@@ -2306,7 +2293,6 @@
       state.mediaRecorder = null;
     }
 
-    // ---------------- Timer ----------------
     function updateTimerUI() {
       el.countdownDisplay.textContent = formatTime(state.remainingSec);
 
@@ -2464,7 +2450,6 @@
       state.prepDurationSec = Math.max(0, Math.min(300, seconds));
     }
 
-    // ---------------- Gemini API: Add 50 Topics ----------------
     function populateCategorySelect() {
       el.generateCategorySelect.innerHTML = "";
       CATEGORIES.forEach((cat) => {
@@ -2555,7 +2540,6 @@
       return uniqueNew.length;
     }
 
-    // ---------------- Events ----------------
     function bindEvents() {
       el.spinStartBtn.addEventListener("click", spinWheel);
       el.spinAgainBtn.addEventListener("click", spinWheel);
